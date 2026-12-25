@@ -1,0 +1,16 @@
+#!/bin/bash
+# Pass everything to the real Docker. For ClawScan scanner containers only, put
+# two canned model-backed commands first on PATH, so no provider key is needed.
+real=/usr/bin/docker
+if [ "$1" = run ]; then
+  out=(); done_=0
+  for a in "$@"; do
+    case "$a" in ghcr.io/openclaw/clawscan-runtime@*)
+      if [ $done_ = 0 ]; then
+        out+=(--mount "type=bind,source=/opt/clawhub-proof,target=/proof,readonly" -e "PATH=/proof:/root/.local/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"); done_=1
+      fi;; esac
+    out+=("$a")
+  done
+  exec "$real" "${out[@]}"
+fi
+exec "$real" "$@"

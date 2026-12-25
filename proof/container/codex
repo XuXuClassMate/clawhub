@@ -1,0 +1,15 @@
+#!/bin/sh
+# Canned benign verdict and overview in the shape the output schema asks for.
+while [ $# -gt 0 ]; do
+  [ "$1" = --output-last-message ] && out=$2
+  [ "$1" = --output-schema ] && schema=$2
+  shift
+done
+cat > /dev/null
+if grep -q user_guidance "$schema"; then
+  printf '%s' '{"summary":"Canned proof overview.","dimensions":{"purpose_capability":"ok","instruction_scope":"ok","install_mechanism":"ok","environment_proportionality":"ok","persistence_privilege":"ok"},"scan_findings_in_context":[],"user_guidance":"None."}' > "$out"
+else
+  d='{"status":"ok","confidence":0.9}'
+  printf '%s' "{\"verdict\":\"benign\",\"confidence\":\"high\",\"dimensions\":{\"purpose_capability\":$d,\"instruction_scope\":$d,\"install_mechanism\":$d,\"environment_proportionality\":$d,\"persistence_privilege\":$d},\"scan_findings_in_context\":[]}" > "$out"
+fi
+echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'

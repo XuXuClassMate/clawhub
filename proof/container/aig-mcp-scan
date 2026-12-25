@@ -1,0 +1,5 @@
+#!/bin/sh
+# Canned clean SARIF. Runs as the image's own user (root), like the real tool.
+while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
+printf '%s' '{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"aig-mcp-scan","version":"0.2.0"}},"properties":{"scanNote":"complete"},"results":[]}]}' > "$out"
+mkdir -p sandbox-cache && echo "written by uid $(id -u)" > sandbox-cache/state.txt

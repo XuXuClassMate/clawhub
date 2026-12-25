@@ -1,0 +1,74 @@
+name: PR 5403 Linux proof
+on:
+  push:
+    branches: [proof/pr-5403]
+permissions:
+  contents: read
+jobs:
+  proof:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "before (main 652291e)", repo: openclaw/clawhub, ref: 652291e04af7ba84ff4153488710141b062c3978, expect: before }
+          - { name: "after (PR head 4a902c4)", repo: XuXuClassMate/clawhub, ref: 4a902c406d6b9427bf3ec154b2bdb41b7f4af6bc, expect: after }
+    steps:
+      - uses: actions/checkout@v7
+        with: { path: harness, persist-credentials: false }
+      - uses: actions/checkout@v7
+        with: { path: clawhub, repository: "${{ matrix.repo }}", ref: "${{ matrix.ref }}", persist-credentials: false }
+      - uses: oven-sh/setup-bun@v2
+        with: { bun-version: 1.4.4 }
+      - uses: actions/setup-go@v6
+        with: { go-version: 1.27.3, cache: false }
+      - name: Install dependencies, pinned ClawScan and scanner image
+        working-directory: clawhub
+        run: |
+          set -euo pipefail
+          image=$(grep -o 'ghcr.io/openclaw/clawscan-runtime@sha256:[a-f0-9]*' scripts/security/clawscan-plugin-runtime.ts)
+          docker pull -q "$image" & pull=$!
+          bun install --frozen-lockfile > /dev/null 2>&1
+          sh scripts/security/install-clawscan.sh > /tmp/install.log 2>&1 || { tail -40 /tmp/install.log; exit 1; }
+          wait "$pull"
+          sudo cp -r "$GITHUB_WORKSPACE/harness/proof/container" /opt/clawhub-proof
+      - name: Run the worker entry point
+        working-directory: clawhub
+        env:
+          CONVEX_URL: http://127.0.0.1:8787
+          SECURITY_SCAN_WORKER_TOKEN: proof-token
+          OPENAI_API_KEY: proof-not-a-key
+          DEFAULT_BASE_URL: https://api.openai.com/v1
+          PREPUBLICATION_CHECK_LIMIT: 1
+          PREPUBLICATION_REPORT_SCANNER_SOURCE: "true"
+          PREPUBLICATION_CLAWSCAN_SANDBOX: "off"
+          PREPUBLICATION_CLAWSCAN_PLUGIN_SANDBOX: docker
+          PREPUBLICATION_TRUFFLEHOG_IMAGE: ghcr.io/trufflesecurity/trufflehog:3.95.6@sha256:96f8429082cb2d4ae73b1096dcdb2f5aa139881d97042b0c5e5fa226a392e056
+        run: |
+          set -uo pipefail
+          chmod +x "$GITHUB_WORKSPACE/harness/proof/bin/docker"
+          node "$GITHUB_WORKSPACE/harness/proof/backend.mjs" > /tmp/backend.log & 
+          sleep 1
+          echo "commit $(git rev-parse HEAD)"; echo "uid $(id -u), $(uname -s), Bun $(bun --version)"
+          PATH="$GITHUB_WORKSPACE/harness/proof/bin:$PATH" bun run publish:prepublication-worker 2>&1 | tee /tmp/worker.log
+          echo "worker exit ${PIPESTATUS[0]}"
+          echo "--- backend"; cat /tmp/backend.log
+          echo "--- ClawScan containers left: $(docker ps -aq --filter label=org.openclaw.clawscan.run-id | wc -l)"
+          echo "--- files left, not owned by the runner"
+          sudo find /tmp -path '/tmp/clawhub-prepublication-*' ! -user "$(id -un)" -printf '%u %M %P\n'
+      - name: Check the outcome
+        run: |
+          set -eux
+          grep -q '"response":{"status":"finalized"}' /tmp/backend.log
+          test "$(docker ps -aq --filter label=org.openclaw.clawscan.run-id | wc -l)" = 0
+          if [ "${{ matrix.expect }}" = after ]; then
+            grep '"prepublication_workspace_cleanup_failed"' /tmp/worker.log | grep -q '"code":"EACCES"'
+            grep '"prepublication_worker_summary"' /tmp/worker.log | grep -q '"totalClaimed":1,"totalCompleted":1'
+            ! grep -q 'prepublication_worker_stalled\|unhandled_failure' /tmp/worker.log
+          else
+            grep -q '"prepublication_attempt_unhandled_failure"' /tmp/worker.log
+            grep '"prepublication_worker_summary"' /tmp/worker.log | grep -q '"totalClaimed":1,"totalCompleted":0'
+            grep -q '"prepublication_worker_stalled"' /tmp/worker.log
+          fi
